@@ -262,3 +262,18 @@ def test_hyp_batch_roundtrip(make_enc: Callable[[], tiktoken.Encoding], batch):
     assert encoded == [enc.encode(t, allowed_special="all") for t in batch]
     decoded = enc.decode_batch(encoded)
     assert decoded == batch
+
+
+@pytest.mark.parametrize("size", [None, 1, 0])
+def test_explicit_vocab_size_for_single_token(size):
+    def make_encoding():
+        return tiktoken.Encoding(
+            "one_token", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={},
+            explicit_n_vocab=size,
+        )
+
+    if size == 0:
+        with pytest.raises(AssertionError):
+            make_encoding()
+    else:
+        assert make_encoding().encode("a") == [0]
