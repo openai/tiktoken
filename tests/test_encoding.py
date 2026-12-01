@@ -11,6 +11,18 @@ import tiktoken
 from .test_helpers import ENCODING_FACTORIES, MAX_EXAMPLES
 
 
+@pytest.mark.parametrize("explicit_n_vocab", [0, 255])
+def test_explicit_vocab_size_rejects_mismatch(explicit_n_vocab: int):
+    with pytest.raises(AssertionError):
+        tiktoken.Encoding(
+            "byte_vocab",
+            pat_str=".",
+            mergeable_ranks={bytes([i]): i for i in range(256)},
+            special_tokens={},
+            explicit_n_vocab=explicit_n_vocab,
+        )
+
+
 def test_simple():
     enc = tiktoken.get_encoding("gpt2")
     assert enc.encode("hello world") == [31373, 995]
