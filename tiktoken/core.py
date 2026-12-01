@@ -113,8 +113,7 @@ class Encoding:
         [27, 91, 437, 1659, 5239, 91, 29]
         ```
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
+        allowed_special = self._normalize_allowed_special(allowed_special)
         if disallowed_special == "all":
             disallowed_special = self.special_tokens_set - allowed_special
         if disallowed_special:
@@ -146,8 +145,7 @@ class Encoding:
 
         Avoids the overhead of copying the token buffer into a Python list.
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
+        allowed_special = self._normalize_allowed_special(allowed_special)
         if disallowed_special == "all":
             disallowed_special = self.special_tokens_set - allowed_special
         if disallowed_special:
@@ -192,8 +190,7 @@ class Encoding:
         [[31373, 995], [11274, 16390, 995]]
         ```
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
+        allowed_special = self._normalize_allowed_special(allowed_special)
         if disallowed_special == "all":
             disallowed_special = self.special_tokens_set - allowed_special
         if not isinstance(disallowed_special, frozenset):
@@ -230,8 +227,7 @@ class Encoding:
         >>> assert all(enc.decode_bytes(stable_tokens + seq).startswith(text.encode()) for seq in completions)
         ```
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
+        allowed_special = self._normalize_allowed_special(allowed_special)
         if disallowed_special == "all":
             disallowed_special = self.special_tokens_set - allowed_special
         if disallowed_special:
@@ -377,6 +373,18 @@ class Encoding:
     # ====================
     # Private
     # ====================
+
+    def _normalize_allowed_special(
+        self, allowed_special: Literal["all"] | AbstractSet[str]
+    ) -> AbstractSet[str]:
+        if allowed_special == "all":
+            return self.special_tokens_set
+        # The native methods accept set and frozenset, but not other Set implementations.
+        if not isinstance(allowed_special, (set, frozenset)) and isinstance(
+            allowed_special, AbstractSet
+        ):
+            return frozenset(allowed_special)
+        return allowed_special
 
     def _encode_single_piece(self, text_or_bytes: str | bytes) -> list[int]:
         """Encodes text corresponding to bytes without a regex split.
