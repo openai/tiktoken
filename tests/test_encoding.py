@@ -223,6 +223,31 @@ def test_special_token():
     assert fim in tokens
 
 
+@pytest.mark.parametrize(
+    ("method", "text", "expected"),
+    [
+        ("encode", "<allowed>", [256]),
+        ("encode_to_numpy", "<allowed>", [256]),
+        ("encode_batch", ["<allowed>", "a"], [[256], [97]]),
+        ("encode_with_unstable", "<allowed>", ([256], [])),
+    ],
+)
+def test_encode_with_allowed_special_key_view(method, text, expected):
+    if method == "encode_to_numpy":
+        pytest.importorskip("numpy")
+    enc = tiktoken.Encoding(
+        "key_view",
+        pat_str=r"(?s).+",
+        mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens={"<allowed>": 256, "<other>": 257},
+    )
+    allowed_special = {"<allowed>": 256}.keys()
+    result = getattr(enc, method)(text, allowed_special=allowed_special)
+    if method == "encode_to_numpy":
+        result = result.tolist()
+    assert result == expected
+
+
 @pytest.mark.parametrize("make_enc", ENCODING_FACTORIES)
 @hypothesis.given(text=st.text())
 @hypothesis.settings(deadline=None, max_examples=MAX_EXAMPLES)
