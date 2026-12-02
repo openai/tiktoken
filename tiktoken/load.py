@@ -5,7 +5,7 @@ import hashlib
 import os
 
 
-def read_file(blobpath: str) -> bytes:
+def read_file(blobpath: str, timeout: float | tuple[float, float] | None = 30.0) -> bytes:
     if "://" not in blobpath:
         with open(blobpath, "rb", buffering=0) as f:
             return f.read()
@@ -14,7 +14,7 @@ def read_file(blobpath: str) -> bytes:
         # avoiding blobfile for public files helps avoid auth issues, like MFA prompts.
         import requests
 
-        resp = requests.get(blobpath)
+        resp = requests.get(blobpath, timeout=timeout)
         resp.raise_for_status()
         return resp.content
 
