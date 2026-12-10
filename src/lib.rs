@@ -714,6 +714,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_max_rank_merge_after_an_earlier_merge() {
+        let ranks = HashMap::from_iter([
+            (b"a".to_vec(), 0),
+            (b"b".to_vec(), 1),
+            (b"c".to_vec(), 2),
+            (b"ab".to_vec(), 3),
+            (b"abc".to_vec(), Rank::MAX),
+        ]);
+
+        // Only after "ab" merges can "abc" become a candidate.
+        for repetitions in [1, 34] {
+            let piece = b"abc".repeat(repetitions);
+            assert_eq!(byte_pair_encode(&piece, &ranks), vec![Rank::MAX; repetitions]);
+        }
+    }
+
     fn setup_ranks() -> HashMap<Vec<u8>, Rank> {
         HashMap::from_iter([(b"ab".to_vec(), 0), (b"cd".to_vec(), 1)])
     }
