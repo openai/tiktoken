@@ -17,6 +17,7 @@ use std::collections::BinaryHeap;
 #[derive(Eq, PartialEq, Clone, Copy)]
 struct Merge {
     start: usize,
+    next_end: usize,
     rank: Rank,
 }
 
@@ -27,6 +28,7 @@ impl Ord for Merge {
             .rank
             .cmp(&self.rank)
             .then_with(|| other.start.cmp(&self.start))
+            .then_with(|| self.next_end.cmp(&other.next_end))
     }
 }
 
@@ -40,8 +42,8 @@ struct State {
     prev: usize,
     end: usize,
     next_end: usize,
-    next_rank: Rank,
-    cur_rank: Rank,
+    next_rank: Option<Rank>,
+    cur_rank: Option<Rank>,
 }
 
 fn _byte_pair_merge_large(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<Rank> {
@@ -50,23 +52,27 @@ fn _byte_pair_merge_large(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<R
         prev: usize::MAX,
         end: 1,
         next_end: 2,
-        next_rank: Rank::MAX,
-        cur_rank: Rank::MAX,
+        next_rank: None,
+        cur_rank: None,
     });
 
     let mut heap = BinaryHeap::with_capacity(piece.len());
     for i in 0..piece.len() - 1 {
         if let Some(&rank) = ranks.get(&piece[i..i + 2]) {
-            heap.push(Merge { start: i, rank });
-            state[i].next_rank = rank;
+            heap.push(Merge {
+                start: i,
+                next_end: i + 2,
+                rank,
+            });
+            state[i].next_rank = Some(rank);
         }
         // note this is happening offset by 1
         state.push(State {
             prev: i,
             end: i + 2,
             next_end: i + 3,
-            next_rank: Rank::MAX,
-            cur_rank: Rank::MAX,
+            next_rank: None,
+            cur_rank: None,
         });
     }
 
@@ -83,22 +89,24 @@ fn _byte_pair_merge_large(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<R
          start: usize,
          next_end_item: usize| {
             state[start].next_end = next_end_item;
-            state[start].next_rank = Rank::MAX; // Always invalidate the old merge
+            state[start].next_rank = None;
             if next_end_item <= piece.len()
                 && let Some(&rank) = ranks.get(&piece[start..next_end_item])
             {
-                // We have a valid potential merge!
-                heap.push(Merge { start, rank });
-                state[start].next_rank = rank;
+                heap.push(Merge {
+                    start,
+                    next_end: next_end_item,
+                    rank,
+                });
+                state[start].next_rank = Some(rank);
             }
         }
     };
 
     while let Some(left) = heap.pop() {
-        if left.rank == Rank::MAX {
-            break;
-        }
-        if left.rank != state[left.start].next_rank {
+        if state[left.start].next_rank != Some(left.rank)
+            || state[left.start].next_end != left.next_end
+        {
             continue; // This merge was invalidated, ignore it
         }
 
@@ -109,7 +117,7 @@ fn _byte_pair_merge_large(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<R
         let right_next_end = state[right_start].next_end;
 
         // Merge left and right into a single token
-        state[left_start].cur_rank = state[left_start].next_rank;
+        state[left_start].cur_rank = Some(left.rank);
         state[left_start].end = right_end;
         potential_merge(&mut state, &mut heap, left_start, right_next_end);
         if right_end < state.len() {
@@ -121,14 +129,14 @@ fn _byte_pair_merge_large(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<R
             potential_merge(&mut state, &mut heap, prev_start, right_end);
         }
         // Invalidate the merge starting at right_start, so we ignore it when it comes off the heap
-        state[right_start].next_rank = Rank::MAX;
+        state[right_start].next_rank = None;
     }
 
     let mut result = Vec::new();
     let mut i = 0;
     while i < state.len() {
-        if state[i].cur_rank != Rank::MAX {
-            result.push(state[i].cur_rank);
+        if let Some(rank) = state[i].cur_rank {
+            result.push(rank);
         } else {
             result.push(ranks[&piece[i..state[i].end]]);
         }
@@ -137,7 +145,7 @@ fn _byte_pair_merge_large(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<R
     result
 }
 
-fn _byte_pair_merge(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<(usize, Rank)> {
+fn _byte_pair_merge(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<(usize, Option<Rank>)> {
     // This is a vector of (start, rank).
     // The rank is of the pair starting at position start.
     let mut parts = Vec::with_capacity(piece.len() + 1);
@@ -145,28 +153,28 @@ fn _byte_pair_merge(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<(usize,
     // Note that we hash bytes when indexing into `ranks`, not token pairs. As long as we train BPE
     // the way we currently do, this is equivalent. An easy way to break this would be to decouple
     // merge priority from token index or to prevent specific token merges.
-    let mut min_rank: (Rank, usize) = (Rank::MAX, usize::MAX);
+    let mut min_rank = None;
     for i in 0..piece.len() - 1 {
-        let rank = *ranks.get(&piece[i..i + 2]).unwrap_or(&Rank::MAX);
-        if rank < min_rank.0 {
-            min_rank = (rank, i);
+        let rank = ranks.get(&piece[i..i + 2]).copied();
+        if let Some(rank) = rank
+            && min_rank.is_none_or(|(min, _)| rank < min)
+        {
+            min_rank = Some((rank, i));
         }
         parts.push((i, rank));
     }
-    parts.push((piece.len() - 1, Rank::MAX));
-    parts.push((piece.len(), Rank::MAX));
+    parts.push((piece.len() - 1, None));
+    parts.push((piece.len(), None));
 
     let get_rank = {
         #[inline(always)]
-        |parts: &Vec<(usize, Rank)>, i: usize| {
+        |parts: &[(usize, Option<Rank>)], i: usize| {
             if (i + 3) < parts.len() {
                 // Similar to `piece[i..i + 2]` above. The +3 is because we haven't yet deleted
                 // parts[i + 1], see comment in the main loop.
-                *ranks
-                    .get(&piece[parts[i].0..parts[i + 3].0])
-                    .unwrap_or(&Rank::MAX)
+                ranks.get(&piece[parts[i].0..parts[i + 3].0]).copied()
             } else {
-                Rank::MAX
+                None
             }
         }
     };
@@ -175,8 +183,7 @@ fn _byte_pair_merge(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<(usize,
     // We could do something with a heap and do O(m log n) work.
     // n is often very small so considerations like cache-locality outweigh the algorithmic
     // complexity downsides of the `parts` vector.
-    while min_rank.0 != Rank::MAX {
-        let i = min_rank.1;
+    while let Some((_, i)) = min_rank {
         // Update parts[i] and parts[i - 1] before removing parts[i + 1], since
         // `parts.remove(i + 1)` will thrash the cache.
         if i > 0 {
@@ -185,10 +192,12 @@ fn _byte_pair_merge(ranks: &HashMap<Vec<u8>, Rank>, piece: &[u8]) -> Vec<(usize,
         parts[i].1 = get_rank(&parts, i);
         parts.remove(i + 1);
 
-        min_rank = (Rank::MAX, usize::MAX);
+        min_rank = None;
         for (i, &(_, rank)) in parts[..parts.len() - 1].iter().enumerate() {
-            if rank < min_rank.0 {
-                min_rank = (rank, i);
+            if let Some(rank) = rank
+                && min_rank.is_none_or(|(min, _)| rank < min)
+            {
+                min_rank = Some((rank, i));
             }
         }
     }
@@ -680,7 +689,47 @@ mod tests {
     use fancy_regex::Regex;
     use rustc_hash::FxHashMap as HashMap;
 
-    use crate::{Rank, byte_pair_split};
+    use crate::{Rank, byte_pair_encode, byte_pair_split};
+
+    #[test]
+    fn test_max_rank_merge() {
+        let ranks = HashMap::from_iter([
+            (b"a".to_vec(), 0),
+            (b"b".to_vec(), 1),
+            (b"c".to_vec(), 2),
+            (b"ab".to_vec(), 3),
+            (b"bc".to_vec(), Rank::MAX),
+        ]);
+
+        assert_eq!(byte_pair_split(b"bcb", &ranks), vec![&b"bc"[..], &b"b"[..]]);
+        for repetitions in [1, 50, 60] {
+            assert_eq!(
+                byte_pair_encode(&b"bc".repeat(repetitions), &ranks),
+                vec![Rank::MAX; repetitions],
+            );
+            assert_eq!(
+                byte_pair_encode(&b"abc".repeat(repetitions), &ranks),
+                [3, 2].repeat(repetitions),
+            );
+        }
+    }
+
+    #[test]
+    fn test_max_rank_merge_after_an_earlier_merge() {
+        let ranks = HashMap::from_iter([
+            (b"a".to_vec(), 0),
+            (b"b".to_vec(), 1),
+            (b"c".to_vec(), 2),
+            (b"ab".to_vec(), 3),
+            (b"abc".to_vec(), Rank::MAX),
+        ]);
+
+        // Only after "ab" merges can "abc" become a candidate.
+        for repetitions in [1, 34] {
+            let piece = b"abc".repeat(repetitions);
+            assert_eq!(byte_pair_encode(&piece, &ranks), vec![Rank::MAX; repetitions]);
+        }
+    }
 
     fn setup_ranks() -> HashMap<Vec<u8>, Rank> {
         HashMap::from_iter([(b"ab".to_vec(), 0), (b"cd".to_vec(), 1)])
