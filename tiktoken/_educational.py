@@ -218,6 +218,6 @@ def train_simple_encoding():
     tokens = enc.encode("hello world")
     assert enc.decode(tokens) == "hello world"
     assert enc.decode_bytes(tokens) == b"hello world"
-    assert b"".join(enc.decode_tokens_bytes(tokens)) == b"hello world"
+    assert enc.decode_tokens_bytes(tokens) == [b"hello", b" world"]
 
     return enc
