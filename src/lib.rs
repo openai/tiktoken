@@ -2,13 +2,18 @@ use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::thread;
 
-use fancy_regex::Regex;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
 
 #[cfg(feature = "python")]
 mod py;
+mod pretokenizer;
+mod pretokenizer_tables;
+mod special;
+mod vocab;
+
+use crate::vocab::{FlatDecoder, FlatEncoder};
 
 pub type Rank = u32;
 
@@ -315,60 +320,38 @@ impl std::error::Error for EncodeError {}
 
 const MAX_NUM_THREADS: usize = 128;
 
-#[cfg_attr(feature = "python", pyclass(frozen))]
+#[cfg_attr(feature = "python", pyclass(frozen, from_py_object))]
 #[derive(Clone)]
 pub struct CoreBPE {
-    encoder: HashMap<Vec<u8>, Rank>,
+    encoder: FlatEncoder,
     special_tokens_encoder: HashMap<String, Rank>,
-    decoder: HashMap<Rank, Vec<u8>>,
-    special_tokens_decoder: HashMap<Rank, Vec<u8>>,
-    regex_tls: Vec<Regex>,
-    special_regex_tls: Vec<Regex>,
+    decoder: FlatDecoder,
+    pretokenizer: pretokenizer::PreTokenizer,
+    special_matcher: special::SpecialMatcher,
     sorted_token_bytes: Vec<Vec<u8>>,
+    #[cfg(all(feature = "python", not(Py_GIL_DISABLED)))]
+    py_int_cache: Option<std::sync::Arc<py::PyIntCache>>,
 }
 
 impl CoreBPE {
-    fn _get_tl_regex(&self) -> &Regex {
-        // See performance notes above for what this is about
-        // It's also a little janky, please make a better version of it!
-        // However, it's nice that this doesn't leak memory to short-lived threads
-        &self.regex_tls[hash_current_thread() % MAX_NUM_THREADS]
-    }
-
-    fn _get_tl_special_regex(&self) -> &Regex {
-        &self.special_regex_tls[hash_current_thread() % MAX_NUM_THREADS]
-    }
-
     /// Decodes tokens into a list of bytes.
     ///
     /// The bytes are not gauranteed to be a valid utf-8 string.
     fn decode_bytes(&self, tokens: &[Rank]) -> Result<Vec<u8>, DecodeKeyError> {
-        let mut ret = Vec::with_capacity(tokens.len() * 2);
-        for &token in tokens {
-            let token_bytes = match self.decoder.get(&token) {
-                Some(bytes) => bytes,
-                None => self
-                    .special_tokens_decoder
-                    .get(&token)
-                    .ok_or(DecodeKeyError { token })?,
-            };
-            ret.extend(token_bytes);
-        }
-        Ok(ret)
+        self.decoder.decode_bytes(tokens)
     }
 
     pub fn encode_ordinary(&self, text: &str) -> Vec<Rank> {
         // This is the core of the encoding logic; the other functions in here
         // just make things complicated :-)
-        let regex = self._get_tl_regex();
-        let mut ret = vec![];
-        for mat in regex.find_iter(text) {
-            let piece = mat.unwrap().as_str().as_bytes();
-            match self.encoder.get(piece) {
-                Some(token) => ret.push(*token),
-                None => ret.extend(&byte_pair_encode(piece, &self.encoder)),
-            }
-        }
+        let mut ret = if text.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(text.len() / 3 + 16)
+        };
+        self.pretokenizer.for_each_piece(text, |piece| {
+            self.encoder.encode_piece_into(piece, &mut ret);
+        });
         ret
     }
 
@@ -377,59 +360,113 @@ impl CoreBPE {
         text: &str,
         allowed_special: &HashSet<&str>,
     ) -> Result<(Vec<Rank>, usize), EncodeError> {
-        let special_regex = self._get_tl_special_regex();
-        let regex = self._get_tl_regex();
-        let mut ret = vec![];
+        let allowed = self.special_matcher.set_from_hashset(allowed_special);
+        match self.encode_with_special_sets(text, &allowed, &special::SpecialSet::None) {
+            Ok(res) => Ok(res),
+            Err(special::EncodeSpecialError::Regex(e)) => Err(e),
+            Err(special::EncodeSpecialError::Disallowed(_)) => unreachable!(),
+        }
+    }
+
+    /// Encode `text` returning only tokens, taking the `encode_ordinary` fast path whenever
+    /// no special tokens are allowed (after a single SIMD disallowed-token check if needed).
+    pub(crate) fn encode_tokens_with_special(
+        &self,
+        text: &str,
+        allowed: &special::SpecialSet,
+        disallowed: &special::SpecialSet,
+    ) -> Result<Vec<Rank>, special::EncodeSpecialError> {
+        if self.special_matcher.is_empty() || (allowed.is_empty() && disallowed.is_empty()) {
+            return Ok(self.encode_ordinary(text));
+        }
+        if allowed.is_empty() {
+            if let Some(tok) = self.special_matcher.find_first_disallowed(text, disallowed) {
+                return Err(special::EncodeSpecialError::Disallowed(tok.to_owned()));
+            }
+            return Ok(self.encode_ordinary(text));
+        }
+        self.encode_with_special_sets(text, allowed, disallowed)
+            .map(|(tokens, _)| tokens)
+    }
+
+    /// Single-pass encoding with compact `SpecialSet` filters for allowed and disallowed
+    /// special tokens, also returning `last_piece_token_len` for unstable-token callers.
+    pub(crate) fn encode_with_special_sets(
+        &self,
+        text: &str,
+        allowed: &special::SpecialSet,
+        disallowed: &special::SpecialSet,
+    ) -> Result<(Vec<Rank>, usize), special::EncodeSpecialError> {
+        let mut ret = if text.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(text.len() / 3 + 16)
+        };
+        let mut last_piece_token_len = 0;
+
+        // If no special tokens exist in this encoding or neither set is active, skip special scan.
+        if self.special_matcher.is_empty() || (allowed.is_empty() && disallowed.is_empty()) {
+            self.pretokenizer
+                .try_for_each_piece(text, |piece| {
+                    let prev_len = ret.len();
+                    self.encoder.encode_piece_into(piece, &mut ret);
+                    last_piece_token_len = ret.len() - prev_len;
+                })
+                .map_err(special::EncodeSpecialError::Regex)?;
+            return Ok((ret, last_piece_token_len));
+        }
+
+        // For custom encodings with overlapping special tokens and non-empty disallowed set,
+        // verify disallowed tokens upfront with overlapping matching to preserve exact
+        // upstream two-pass semantics (even when a disallowed token overlaps an allowed token).
+        let check_disallowed_inline = if !disallowed.is_empty() {
+            if self.special_matcher.has_overlaps() {
+                if let Some(tok) = self.special_matcher.find_first_disallowed(text, disallowed) {
+                    return Err(special::EncodeSpecialError::Disallowed(tok.to_owned()));
+                }
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
 
         let mut start = 0;
-        let mut last_piece_token_len = 0;
         loop {
-            let mut next_special;
+            let mut next_special: Option<(usize, usize, Rank)> = None;
             let mut start_find = start;
-            loop {
-                // Find the next allowed special token, if any
-                next_special = special_regex.find_from_pos(text, start_find).unwrap();
-                match next_special {
-                    Some(m) => {
-                        if allowed_special.contains(&text[m.start()..m.end()]) {
-                            break;
-                        }
-                        start_find = m.start() + 1;
-                    }
-                    None => break,
+            while let Some(m) = self.special_matcher.find_from(text, start_find) {
+                let pid = m.pattern().as_usize();
+                if check_disallowed_inline && disallowed.contains(pid) {
+                    return Err(special::EncodeSpecialError::Disallowed(
+                        self.special_matcher.pattern(pid).to_owned(),
+                    ));
                 }
+                if allowed.contains(pid) {
+                    next_special = Some((m.start(), m.end(), self.special_matcher.rank(pid)));
+                    break;
+                }
+                start_find = m.start() + 1;
             }
-            let end = next_special.map_or(text.len(), |m| m.start());
+            let end = next_special.map_or(text.len(), |(s, _, _)| s);
 
-            // Okay, here we go, compare this logic to encode_ordinary
-            for mat_res in regex.find_iter(&text[start..end]) {
-                let mat = match mat_res {
-                    Ok(m) => m,
-                    Err(e) => {
-                        return Err(EncodeError {
-                            message: format!("Regex error while tokenizing: {e}"),
-                        });
-                    }
-                };
-
-                let piece = mat.as_str().as_bytes();
-                if let Some(token) = self.encoder.get(piece) {
-                    last_piece_token_len = 1;
-                    ret.push(*token);
-                    continue;
-                }
-                let tokens = byte_pair_encode(piece, &self.encoder);
-                last_piece_token_len = tokens.len();
-                ret.extend(&tokens);
+            if start < end {
+                // Okay, here we go, compare this logic to encode_ordinary
+                self.pretokenizer
+                    .try_for_each_piece(&text[start..end], |piece| {
+                        let prev_len = ret.len();
+                        self.encoder.encode_piece_into(piece, &mut ret);
+                        last_piece_token_len = ret.len() - prev_len;
+                    })
+                    .map_err(special::EncodeSpecialError::Regex)?;
             }
 
             match next_special {
                 // And here we push the special token
-                Some(m) => {
-                    let piece = m.as_str();
-                    let token = self.special_tokens_encoder[piece];
+                Some((m_start, m_end, token)) => {
                     ret.push(token);
-                    start = m.end();
+                    start = m_end.max(m_start + 1);
                     last_piece_token_len = 0;
                 }
                 None => break,
@@ -454,9 +491,9 @@ impl CoreBPE {
         // pattern. This can e.g. cause "\n" + " " to become "\n \n".
         // Here is a quick and dirty fix:
         {
-            let token_is_all_space = |token| {
+            let token_is_all_space = |token: &Rank| {
                 self.decoder
-                    .get(token)
+                    .get_regular(*token)
                     .map(|token_bytes| {
                         token_bytes
                             .iter()
@@ -518,7 +555,9 @@ impl CoreBPE {
             && self.sorted_token_bytes[point].starts_with(&unstable_bytes)
         {
             completions.insert(vec![
-                self.encoder[self.sorted_token_bytes[point].as_slice()],
+                self.encoder
+                    .get(self.sorted_token_bytes[point].as_slice())
+                    .unwrap(),
             ]);
             point += 1;
         }
@@ -550,7 +589,11 @@ impl CoreBPE {
                     // would be a regex split before the UTF-8 truncation point.
                     // Probably niche enough that no one will ever notice (after all, people didn't
                     // notice all the big holes in the previous unstable token implementation)
-                    Err(_) => byte_pair_encode(&possibility, &self.encoder),
+                    Err(_) => {
+                        let mut v = Vec::new();
+                        self.encoder.byte_pair_encode_raw_into(&possibility, &mut v);
+                        v
+                    }
                     // Something like the following is intriguing but incorrect:
                     // Err(e) => self.encode_ordinary(unsafe {
                     //     std::str::from_utf8_unchecked(&possibility[..e.valid_up_to()])
@@ -560,7 +603,7 @@ impl CoreBPE {
                 let mut seq_len = 0;
                 for token in encoded {
                     seq.push(token);
-                    seq_len += self.decoder[&token].len();
+                    seq_len += self.decoder.get_regular(token).unwrap().len();
                     if seq_len >= unstable_bytes.len() {
                         break;
                     }
@@ -583,14 +626,15 @@ impl CoreBPE {
             if unstable_bytes.len() - last_decoded.1 > 0
                 && last_decoded.0.is_some_and(|c| c.is_whitespace())
             {
-                let mut reencoded = byte_pair_encode(
+                let mut reencoded = Vec::new();
+                self.encoder.byte_pair_encode_raw_into(
                     &unstable_bytes[..unstable_bytes.len() - last_decoded.1],
-                    &self.encoder,
+                    &mut reencoded,
                 );
-                reencoded.extend(byte_pair_encode(
+                self.encoder.byte_pair_encode_raw_into(
                     &unstable_bytes[unstable_bytes.len() - last_decoded.1..],
-                    &self.encoder,
-                ));
+                    &mut reencoded,
+                );
                 completions.insert(reencoded);
             }
         }
@@ -620,45 +664,34 @@ impl CoreBPE {
         special_tokens_encoder: HashMap<String, Rank>,
         pattern: &str,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let regex = Regex::new(pattern)?;
+        let pretokenizer = pretokenizer::PreTokenizer::new(pattern, MAX_NUM_THREADS)?;
 
-        let special_regex = {
-            let parts = special_tokens_encoder
-                .keys()
-                .map(|s| fancy_regex::escape(s))
-                .collect::<Vec<_>>();
-            Regex::new(&parts.join("|"))?
-        };
+        let special_matcher = special::SpecialMatcher::new(&special_tokens_encoder);
 
-        let decoder: HashMap<Rank, Vec<u8>> =
-            encoder.iter().map(|(k, v)| (*v, k.clone())).collect();
+        let (flat_decoder, unique_regular_ranks) =
+            FlatDecoder::build(&encoder, &special_tokens_encoder);
 
         assert!(
-            encoder.len() == decoder.len(),
+            encoder.len() == unique_regular_ranks,
             "Encoder and decoder must be of equal length. Encoder length: {}, decoder length: {}.\nMaybe you had duplicate token indices in your encoder?",
             encoder.len(),
-            decoder.len()
+            unique_regular_ranks
         );
 
-        let special_tokens_decoder: HashMap<Rank, Vec<u8>> = special_tokens_encoder
-            .iter()
-            .map(|(k, v)| (*v, k.as_bytes().to_vec()))
-            .collect();
+        let flat_encoder = FlatEncoder::build(&encoder);
 
-        // Clone because I don't know how to tell Rust I'm not going to change the map
-        let mut sorted_token_bytes: Vec<Vec<u8>> = encoder.keys().cloned().collect();
+        let mut sorted_token_bytes: Vec<Vec<u8>> = encoder.into_keys().collect();
         sorted_token_bytes.sort();
 
         Ok(Self {
-            encoder,
+            encoder: flat_encoder,
             special_tokens_encoder,
-            decoder,
-            special_tokens_decoder,
-            regex_tls: (0..MAX_NUM_THREADS).map(|_| regex.clone()).collect(),
-            special_regex_tls: (0..MAX_NUM_THREADS)
-                .map(|_| special_regex.clone())
-                .collect(),
+            decoder: flat_decoder,
+            pretokenizer,
+            special_matcher,
             sorted_token_bytes,
+            #[cfg(all(feature = "python", not(Py_GIL_DISABLED)))]
+            py_int_cache: None,
         })
     }
 
@@ -670,14 +703,17 @@ impl CoreBPE {
     }
 
     pub fn encode_with_special_tokens(&self, text: &str) -> Vec<Rank> {
-        let allowed_special = self.special_tokens();
-        self.encode(text, &allowed_special).unwrap().0
+        self.encode_tokens_with_special(
+            text,
+            &special::SpecialSet::All,
+            &special::SpecialSet::None,
+        )
+        .unwrap()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use fancy_regex::Regex;
     use rustc_hash::FxHashMap as HashMap;
 
     use crate::{Rank, byte_pair_split};

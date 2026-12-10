@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import functools
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, AbstractSet, Collection, Literal, NoReturn, Sequence
 
 from tiktoken import _tiktoken
@@ -113,18 +112,45 @@ class Encoding:
         [27, 91, 437, 1659, 5239, 91, 29]
         ```
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
-        if disallowed_special == "all":
-            disallowed_special = self.special_tokens_set - allowed_special
-        if disallowed_special:
-            if not isinstance(disallowed_special, frozenset):
+        # Fast path 1: default encode(text) -> allowed=empty, disallowed="all"
+        if not allowed_special:
+            if disallowed_special == "all":
+                try:
+                    return self._core_bpe._encode_default(text)
+                except UnicodeEncodeError:
+                    text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+                    return self._core_bpe._encode_default(text)
+            if not disallowed_special:
+                return self.encode_ordinary(text)
+        elif allowed_special == "all":
+            if disallowed_special == "all" or not disallowed_special:
+                try:
+                    return self._core_bpe._encode_all_special(text)
+                except UnicodeEncodeError:
+                    text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+                    return self._core_bpe._encode_all_special(text)
+
+        # General path: handle disallowed_special in Rust in a single pass when it is
+        # "all", empty, or a subset of known special tokens; fall back to Python regex
+        # only when the caller passes arbitrary non-vocab strings in disallowed_special.
+        if disallowed_special == "all" or not disallowed_special:
+            rust_disallowed: Literal["all"] | Collection[str] | None = (
+                "all" if disallowed_special == "all" else None
+            )
+        else:
+            if not isinstance(disallowed_special, (set, frozenset)):
                 disallowed_special = frozenset(disallowed_special)
-            if match := _special_token_regex(disallowed_special).search(text):
-                raise_disallowed_special_token(match.group())
+            if disallowed_special.issubset(self._special_tokens):
+                rust_disallowed = disallowed_special
+            else:
+                if not isinstance(disallowed_special, frozenset):
+                    disallowed_special = frozenset(disallowed_special)
+                if match := _special_token_regex(disallowed_special).search(text):
+                    raise_disallowed_special_token(match.group())
+                rust_disallowed = None
 
         try:
-            return self._core_bpe.encode(text, allowed_special)
+            return self._core_bpe._encode_checked(text, allowed_special, rust_disallowed)
         except UnicodeEncodeError:
             # BPE operates on bytes, but the regex operates on unicode. If we pass a str that is
             # invalid UTF-8 to Rust, it will rightfully complain. Here we do a quick and dirty
@@ -133,7 +159,7 @@ class Encoding:
             # string, but given that this is input we want to support, maybe that's okay.
             # Also we use errors="replace" to handle weird things like lone surrogates.
             text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-            return self._core_bpe.encode(text, allowed_special)
+            return self._core_bpe._encode_checked(text, allowed_special, rust_disallowed)
 
     def encode_to_numpy(
         self,
@@ -146,19 +172,27 @@ class Encoding:
 
         Avoids the overhead of copying the token buffer into a Python list.
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
-        if disallowed_special == "all":
-            disallowed_special = self.special_tokens_set - allowed_special
-        if disallowed_special:
-            if not isinstance(disallowed_special, frozenset):
+        if disallowed_special == "all" or not disallowed_special:
+            rust_disallowed: Literal["all"] | Collection[str] | None = (
+                "all" if disallowed_special == "all" else None
+            )
+        else:
+            if not isinstance(disallowed_special, (set, frozenset)):
                 disallowed_special = frozenset(disallowed_special)
-            if match := _special_token_regex(disallowed_special).search(text):
-                raise_disallowed_special_token(match.group())
+            if disallowed_special.issubset(self._special_tokens):
+                rust_disallowed = disallowed_special
+            else:
+                if not isinstance(disallowed_special, frozenset):
+                    disallowed_special = frozenset(disallowed_special)
+                if match := _special_token_regex(disallowed_special).search(text):
+                    raise_disallowed_special_token(match.group())
+                rust_disallowed = None
 
         import numpy as np
 
-        buffer = self._core_bpe.encode_to_tiktoken_buffer(text, allowed_special)
+        buffer = self._core_bpe._encode_to_tiktoken_buffer_checked(
+            text, allowed_special, rust_disallowed
+        )
         return np.frombuffer(buffer, dtype=np.uint32)
 
     def encode_ordinary_batch(self, text: list[str], *, num_threads: int = 8) -> list[list[int]]:
@@ -171,9 +205,7 @@ class Encoding:
         [[31373, 995], [11274, 16390, 995]]
         ```
         """
-        encoder = functools.partial(self.encode_ordinary)
-        with ThreadPoolExecutor(num_threads) as e:
-            return list(e.map(encoder, text))
+        return self._core_bpe.encode_ordinary_batch(text, num_threads)
 
     def encode_batch(
         self,
@@ -192,18 +224,34 @@ class Encoding:
         [[31373, 995], [11274, 16390, 995]]
         ```
         """
-        if allowed_special == "all":
-            allowed_special = self.special_tokens_set
-        if disallowed_special == "all":
-            disallowed_special = self.special_tokens_set - allowed_special
+        if not allowed_special and not disallowed_special:
+            return self._core_bpe.encode_ordinary_batch(text, num_threads)
+
+        if disallowed_special == "all" or not disallowed_special:
+            rust_disallowed: Literal["all"] | Collection[str] | None = (
+                "all" if disallowed_special == "all" else None
+            )
+            return self._core_bpe._encode_batch_checked(
+                text, allowed_special, rust_disallowed, num_threads
+            )
+
+        if not isinstance(disallowed_special, (set, frozenset)):
+            disallowed_special = frozenset(disallowed_special)
+        if disallowed_special.issubset(self._special_tokens):
+            return self._core_bpe._encode_batch_checked(
+                text, allowed_special, disallowed_special, num_threads
+            )
+
+        if num_threads <= 0:
+            raise ValueError("num_threads must be greater than 0")
         if not isinstance(disallowed_special, frozenset):
             disallowed_special = frozenset(disallowed_special)
-
-        encoder = functools.partial(
-            self.encode, allowed_special=allowed_special, disallowed_special=disallowed_special
-        )
-        with ThreadPoolExecutor(num_threads) as e:
-            return list(e.map(encoder, text))
+        texts_list = text if isinstance(text, list) else list(text)
+        pat = _special_token_regex(disallowed_special)
+        for doc in texts_list:
+            if match := pat.search(doc):
+                raise_disallowed_special_token(match.group())
+        return self._core_bpe._encode_batch_checked(texts_list, allowed_special, None, num_threads)
 
     def encode_with_unstable(
         self,
@@ -284,7 +332,7 @@ class Encoding:
         'hello world'
         ```
         """
-        return self._core_bpe.decode_bytes(tokens).decode("utf-8", errors=errors)
+        return self._core_bpe._decode(tokens, errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:
         """Decodes a token into bytes.
@@ -338,16 +386,13 @@ class Encoding:
         self, batch: Sequence[Sequence[int]], *, errors: str = "replace", num_threads: int = 8
     ) -> list[str]:
         """Decodes a batch (list of lists of tokens) into a list of strings."""
-        decoder = functools.partial(self.decode, errors=errors)
-        with ThreadPoolExecutor(num_threads) as e:
-            return list(e.map(decoder, batch))
+        return self._core_bpe.decode_batch(batch, errors, num_threads)
 
     def decode_bytes_batch(
         self, batch: Sequence[Sequence[int]], *, num_threads: int = 8
     ) -> list[bytes]:
         """Decodes a batch (list of lists of tokens) into a list of bytes."""
-        with ThreadPoolExecutor(num_threads) as e:
-            return list(e.map(self.decode_bytes, batch))
+        return self._core_bpe.decode_bytes_batch(batch, num_threads)
 
     # ====================
     # Miscellaneous
