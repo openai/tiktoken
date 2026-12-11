@@ -77,3 +77,34 @@ def test_basic_offsets():
     p, o = enc.decode_with_offsets(enc.encode(prompt))
     assert p == prompt
     assert o == [0, 1]
+
+
+@pytest.fixture
+def encoding_with_empty_token():
+    return tiktoken.Encoding(
+        "empty_byte_token",
+        pat_str=r".+",
+        mergeable_ranks={**{bytes([i]): i for i in range(256)}, b"": 256},
+        special_tokens={},
+    )
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected"),
+    [
+        ([], ("", [])),
+        ([65, 256, 66], ("AB", [0, 1, 1])),
+        ([195, 256, 169], ("é", [0, 0, 0])),
+        ([256], ("", [0])),
+        ([256, 65], ("A", [0, 0])),
+        ([65, 256], ("A", [0, 1])),
+        ([195, 256, 256, 169, 256], ("é", [0, 0, 0, 0, 1])),
+    ],
+)
+def test_offsets_with_empty_tokens(encoding_with_empty_token, tokens, expected):
+    assert encoding_with_empty_token.decode_with_offsets(tokens) == expected
+
+
+def test_offsets_with_empty_token_and_invalid_utf8(encoding_with_empty_token):
+    with pytest.raises(UnicodeDecodeError):
+        encoding_with_empty_token.decode_with_offsets([256, 128])

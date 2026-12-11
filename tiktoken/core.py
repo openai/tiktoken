@@ -315,6 +315,7 @@ class Encoding:
         Each offset is the index into text corresponding to the start of each token.
         If UTF-8 character boundaries do not line up with token boundaries, the offset is the index
         of the first character that contains bytes from the token.
+        An empty token has the offset of the next non-empty token, or the end of the text.
 
         This will currently raise if given tokens that decode to invalid UTF-8; this behaviour may
         change in the future to be more permissive.
@@ -326,9 +327,19 @@ class Encoding:
 
         text_len = 0
         offsets = []
+        empty_count = 0
         for token in token_bytes:
-            offsets.append(max(0, text_len - (0x80 <= token[0] < 0xC0)))
+            if not token:
+                empty_count += 1
+                continue
+            offset = max(0, text_len - (0x80 <= token[0] < 0xC0))
+            if empty_count:
+                offsets.extend([offset] * empty_count)
+                empty_count = 0
+            offsets.append(offset)
             text_len += sum(1 for c in token if not 0x80 <= c < 0xC0)
+        if empty_count:
+            offsets.extend([text_len] * empty_count)
 
         # TODO: assess correctness for errors="ignore" and errors="replace"
         text = b"".join(token_bytes).decode("utf-8", errors="strict")
