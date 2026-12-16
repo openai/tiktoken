@@ -61,7 +61,7 @@ jobs:
   build_wheels_riscv64:
     name: py${{ matrix.python-version }} on ${{ matrix.os }} (riscv64)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
