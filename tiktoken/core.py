@@ -42,7 +42,8 @@ class Encoding:
 
         self._pat_str = pat_str
         self._mergeable_ranks = mergeable_ranks
-        self._special_tokens = special_tokens
+        # Keep Python lookups and pickle state aligned with the native token IDs.
+        self._special_tokens = special_tokens.copy()
 
         self.max_token_value = max(
             max(mergeable_ranks.values()), max(special_tokens.values(), default=0)

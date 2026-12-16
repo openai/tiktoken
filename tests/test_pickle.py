@@ -1,6 +1,23 @@
 import tiktoken
 
 
+def test_pickle_after_reusing_special_tokens():
+    import pickle
+
+    specials = {"<|endoftext|>": 256}
+    enc = tiktoken.Encoding(
+        name="custom_enc",
+        pat_str=".",
+        mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens=specials,
+    )
+    specials["<|endoftext|>"] = 257
+    restored = pickle.loads(pickle.dumps(enc))
+    for encoding in (enc, restored):
+        assert encoding.eot_token == 256
+        assert encoding.encode_single_token("<|endoftext|>") == 256
+
+
 def test_pickle():
     import pickle
 
