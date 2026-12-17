@@ -48,7 +48,9 @@ def read_file_cached(blobpath: str, expected_hash: str | None = None) -> bytes:
         # disable caching
         return read_file(blobpath)
 
-    cache_key = hashlib.sha1(blobpath.encode()).hexdigest()
+    # The digest only names the cache file, so it is not used for security. Saying so keeps
+    # this working on an OpenSSL that blocks SHA-1, such as some FIPS-hardened builds.
+    cache_key = hashlib.sha1(blobpath.encode(), usedforsecurity=False).hexdigest()
 
     cache_path = os.path.join(cache_dir, cache_key)
     if os.path.exists(cache_path):
