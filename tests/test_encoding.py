@@ -83,6 +83,21 @@ def test_encode_empty():
     assert enc.encode("") == []
 
 
+def test_token_byte_values():
+    mergeable_ranks = {bytes([i]): i for i in range(256)}
+    mergeable_ranks[b"ab"] = 256
+    enc = tiktoken.Encoding(
+        "test",
+        pat_str=r".+",
+        mergeable_ranks=mergeable_ranks,
+        special_tokens={"ab": 257, "<|endoftext|>": 258},
+    )
+
+    token_bytes = enc.token_byte_values()
+    assert enc.decode_single_token_bytes(enc.eot_token) not in token_bytes
+    assert sorted(token_bytes) == sorted(mergeable_ranks)
+
+
 def test_encode_bytes():
     enc = tiktoken.get_encoding("cl100k_base")
     assert enc._encode_bytes(b" \xec\x8b\xa4\xed") == [62085]

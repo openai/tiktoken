@@ -354,7 +354,11 @@ class Encoding:
     # ====================
 
     def token_byte_values(self) -> list[bytes]:
-        """Returns the list of all token byte values."""
+        """Returns the byte values in the mergeable vocabulary.
+
+        Special tokens do not add entries to this list. Use `decode_single_token_bytes` to get
+        the byte value of a special token ID.
+        """
         return self._core_bpe.token_byte_values()
 
     @property
