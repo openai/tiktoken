@@ -8,11 +8,13 @@ import requests
 def download_artifacts(token, owner, repo, run_id, output_dir):
     headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
 
-    # Get list of artifacts
+    artifacts = []
     artifacts_url = f"https://api.github.com/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts"
-    response = requests.get(artifacts_url, headers=headers)
-    response.raise_for_status()
-    artifacts = response.json()["artifacts"]
+    while artifacts_url:
+        response = requests.get(artifacts_url, headers=headers)
+        response.raise_for_status()
+        artifacts.extend(response.json()["artifacts"])
+        artifacts_url = response.links.get("next", {}).get("url")
 
     if not artifacts:
         print(f"No artifacts found for run ID: {run_id}")
