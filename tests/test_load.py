@@ -33,3 +33,24 @@ def test_local_file_still_checks_expected_hash(tmp_path):
     assert read_file_cached(str(path), good) == b"hello"
     with pytest.raises(ValueError, match="Hash mismatch"):
         read_file_cached(str(path), "0" * 64)
+
+
+def test_existing_cache_entry_cannot_mask_a_changed_local_file(tmp_path, monkeypatch):
+    # a cache entry written by an earlier release, whose bytes still match the original hash
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(cache_dir))
+    path = tmp_path / "data.bin"
+    old_hash = hashlib.sha256(b"old").hexdigest()
+    cache_entry = cache_dir / hashlib.sha1(str(path).encode()).hexdigest()
+    cache_entry.write_bytes(b"old")
+
+    path.write_bytes(b"new")
+    with pytest.raises(ValueError, match="Hash mismatch"):
+        read_file_cached(str(path), old_hash)
+    assert read_file_cached(str(path), hashlib.sha256(b"new").hexdigest()) == b"new"
+
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        read_file_cached(str(path), old_hash)
+    assert cache_entry.read_bytes() == b"old"
