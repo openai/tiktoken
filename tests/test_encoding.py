@@ -110,6 +110,28 @@ def test_encode_surrogate_pairs():
     assert enc.encode("\ud83d") == enc.encode("�")
 
 
+def test_encode_to_numpy_surrogate_pairs():
+    """encode_to_numpy must handle lone surrogates the same way encode does.
+
+    Regression for: https://github.com/openai/tiktoken/issues/678
+    encode_to_numpy passed text directly to the core without the
+    repair-and-retry that encode() and encode_ordinary() perform.
+    """
+    import numpy as np
+
+    enc = tiktoken.get_encoding("cl100k_base")
+
+    # Surrogate pair round-trips like encode
+    result = enc.encode_to_numpy("\ud83d\udc4d")
+    assert isinstance(result, np.ndarray)
+    assert list(result) == enc.encode("👍")
+
+    # Lone surrogate is replaced (no UnicodeEncodeError)
+    result = enc.encode_to_numpy("\ud83d")
+    assert isinstance(result, np.ndarray)
+    assert list(result) == enc.encode("�")
+
+
 @pytest.mark.parametrize("make_enc", ENCODING_FACTORIES)
 def test_catastrophically_repetitive(make_enc: Callable[[], tiktoken.Encoding]):
     enc = make_enc()
