@@ -1,5 +1,9 @@
+import io
 import subprocess
 import sys
+from types import SimpleNamespace
+
+import pytest
 
 import tiktoken
 
@@ -28,3 +32,52 @@ import sys
 assert "blobfile" not in sys.modules
 """
     subprocess.check_call([sys.executable, "-c", prog])
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["vocab.tiktoken", "existing/vocab.tiktoken", "new/nested/vocab.tiktoken"],
+)
+@pytest.mark.parametrize("blobfile_available", [False, True])
+def test_local_bpe_dump_without_blobfile(
+    monkeypatch, tmp_path, filename, blobfile_available
+):
+    from tiktoken.load import dump_tiktoken_bpe, load_tiktoken_bpe
+
+    def unexpected_blobfile(*args, **kwargs):
+        pytest.fail("local dumps should not use blobfile")
+
+    blobfile = (
+        SimpleNamespace(BlobFile=unexpected_blobfile) if blobfile_available else None
+    )
+    monkeypatch.setitem(sys.modules, "blobfile", blobfile)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "existing").mkdir()
+    path = tmp_path / filename
+    ranks = {b"bc": 1, b"a": 0}
+
+    dump_tiktoken_bpe(ranks, filename)
+
+    assert path.read_bytes() == b"YQ== 0\nYmM= 1\n"
+    assert load_tiktoken_bpe(str(path)) == ranks
+
+
+def test_remote_bpe_dump_uses_blobfile(monkeypatch):
+    from tiktoken.load import dump_tiktoken_bpe
+
+    written = {}
+
+    class BlobFile(io.BytesIO):
+        def __init__(self, path, mode):
+            assert (path, mode) == ("gs://bucket/vocab.tiktoken", "wb")
+            super().__init__()
+
+        def close(self):
+            written["contents"] = self.getvalue()
+            super().close()
+
+    monkeypatch.setitem(sys.modules, "blobfile", SimpleNamespace(BlobFile=BlobFile))
+
+    dump_tiktoken_bpe({b"a": 0}, "gs://bucket/vocab.tiktoken")
+
+    assert written["contents"] == b"YQ== 0\n"
