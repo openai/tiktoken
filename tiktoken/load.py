@@ -33,6 +33,16 @@ def check_hash(data: bytes, expected_hash: str) -> bool:
 
 
 def read_file_cached(blobpath: str, expected_hash: str | None = None) -> bytes:
+    if "://" not in blobpath:
+        # a local file is already on disk, so copying it into the download cache would only
+        # make later reads return stale contents after the file is rewritten
+        contents = read_file(blobpath)
+        if expected_hash and not check_hash(contents, expected_hash):
+            raise ValueError(
+                f"Hash mismatch for data read from {blobpath} (expected {expected_hash})."
+            )
+        return contents
+
     user_specified_cache = True
     if "TIKTOKEN_CACHE_DIR" in os.environ:
         cache_dir = os.environ["TIKTOKEN_CACHE_DIR"]
