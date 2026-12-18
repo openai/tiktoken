@@ -146,6 +146,9 @@ def data_gym_to_mergeable_bpe_ranks(
 
 def dump_tiktoken_bpe(bpe_ranks: dict[bytes, int], tiktoken_bpe_file: str) -> None:
     if "://" not in tiktoken_bpe_file:
+        parent = os.path.dirname(tiktoken_bpe_file)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         open_file = open
     else:
         try:
