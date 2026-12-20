@@ -339,6 +339,34 @@ impl CoreBPE {
         &self.special_regex_tls[hash_current_thread() % MAX_NUM_THREADS]
     }
 
+    fn decode_with_offsets(
+        &self,
+        tokens: &[Rank],
+    ) -> Result<(Vec<u8>, Vec<usize>), DecodeKeyError> {
+        let mut output = Vec::with_capacity(tokens.len() * 2);
+        let mut offsets = Vec::with_capacity(tokens.len());
+
+        let mut text_len: usize = 0;
+
+        for &token in tokens {
+            let bytes = self
+                .decoder
+                .get(&token)
+                .or_else(|| self.special_tokens_decoder.get(&token))
+                .ok_or(DecodeKeyError { token })?;
+
+            let continuation = bytes.first().is_some_and(|b| (b & 0xC0) == 0x80);
+
+            offsets.push(text_len.saturating_sub(continuation as usize));
+
+            text_len += bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+
+            output.extend_from_slice(bytes);
+        }
+
+        Ok((output, offsets))
+    }
+
     /// Decodes tokens into a list of bytes.
     ///
     /// The bytes are not gauranteed to be a valid utf-8 string.
