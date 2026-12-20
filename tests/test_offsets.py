@@ -77,3 +77,35 @@ def test_basic_offsets():
     p, o = enc.decode_with_offsets(enc.encode(prompt))
     assert p == prompt
     assert o == [0, 1]
+
+
+def _decode_with_offsets_python(enc, tokens):
+    # The original pure-Python implementation, kept as a reference for the Rust one.
+    token_bytes = enc.decode_tokens_bytes(tokens)
+    text_len = 0
+    offsets = []
+    for token in token_bytes:
+        offsets.append(max(0, text_len - (0x80 <= token[0] < 0xC0)))
+        text_len += sum(1 for c in token if not 0x80 <= c < 0xC0)
+    return b"".join(token_bytes).decode("utf-8", errors="strict"), offsets
+
+
+@pytest.mark.parametrize("make_enc", SOME_ENCODING_FACTORIES)
+@hypothesis.given(text=st.text())
+@hypothesis.settings(deadline=None, max_examples=MAX_EXAMPLES)
+def test_hyp_offsets_rust_matches_python(make_enc: Callable[[], tiktoken.Encoding], text):
+    enc = make_enc()
+    tokens = enc.encode(text, disallowed_special=())
+    assert enc.decode_with_offsets(tokens) == _decode_with_offsets_python(enc, tokens)
+
+
+def test_offsets_rust_matches_python_errors():
+    enc = tiktoken.get_encoding("cl100k_base")
+    assert enc.decode_with_offsets([]) == _decode_with_offsets_python(enc, []) == ("", [])
+
+    partial_char = enc.encode("🔥")[:1]  # cuts a multibyte char -> invalid UTF-8
+    for f in (enc.decode_with_offsets, lambda t: _decode_with_offsets_python(enc, t)):
+        with pytest.raises(UnicodeDecodeError):
+            f(partial_char)
+        with pytest.raises(KeyError):
+            f([10**9])
