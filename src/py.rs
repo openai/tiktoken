@@ -161,6 +161,19 @@ impl CoreBPE {
         }
     }
 
+    #[pyo3(name = "decode_with_offsets")]
+    fn py_decode_with_offsets(
+        &self,
+        py: Python<'_>,
+        tokens: Vec<Rank>,
+    ) -> PyResult<(Py<PyBytes>, Vec<usize>)> {
+        let (bytes, offsets) = py
+            .detach(|| self.decode_with_offsets(&tokens))
+            .map_err(|err| pyo3::exceptions::PyKeyError::new_err(err.token.to_string()))?;
+
+        Ok((PyBytes::new(py, &bytes).into(), offsets))
+    }
+
     fn decode_single_token_bytes(&self, py: Python, token: Rank) -> PyResult<Py<PyBytes>> {
         if let Some(bytes) = self.decoder.get(&token) {
             return Ok(PyBytes::new(py, bytes).into());
