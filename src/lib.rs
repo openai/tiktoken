@@ -347,6 +347,9 @@ impl CoreBPE {
         let mut offsets = Vec::with_capacity(tokens.len());
 
         let mut text_len: usize = 0;
+        // Empty tokens take the offset of the next non-empty token (or the end of the text),
+        // so offsets stay monotonic even inside a split UTF-8 character.
+        let mut pending_empty: usize = 0;
 
         for &token in tokens {
             let bytes = self
@@ -355,14 +358,20 @@ impl CoreBPE {
                 .or_else(|| self.special_tokens_decoder.get(&token))
                 .ok_or(DecodeKeyError { token })?;
 
-            let continuation = bytes.first().is_some_and(|b| (b & 0xC0) == 0x80);
+            let Some(&first) = bytes.first() else {
+                pending_empty += 1;
+                continue;
+            };
 
-            offsets.push(text_len.saturating_sub(continuation as usize));
+            let offset = text_len.saturating_sub(((first & 0xC0) == 0x80) as usize);
+            offsets.resize(offsets.len() + pending_empty + 1, offset);
+            pending_empty = 0;
 
             text_len += bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
 
             output.extend_from_slice(bytes);
         }
+        offsets.resize(offsets.len() + pending_empty, text_len);
 
         Ok((output, offsets))
     }

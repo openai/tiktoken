@@ -109,3 +109,26 @@ def test_offsets_rust_matches_python_errors():
             f(partial_char)
         with pytest.raises(KeyError):
             f([10**9])
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected"),
+    [
+        ([], ("", [])),
+        ([65, 256, 66], ("AB", [0, 1, 1])),
+        ([195, 256, 169], ("é", [0, 0, 0])),
+        ([256], ("", [0])),
+        ([256, 65], ("A", [0, 0])),
+        ([65, 256], ("A", [0, 1])),
+        ([195, 256, 256, 169, 256], ("é", [0, 0, 0, 0, 1])),
+    ],
+)
+def test_offsets_with_empty_tokens(tokens, expected):
+    # Cases from #672: an empty token takes the offset of the next non-empty token.
+    enc = tiktoken.Encoding(
+        "empty_byte_token",
+        pat_str=r".+",
+        mergeable_ranks={**{bytes([i]): i for i in range(256)}, b"": 256},
+        special_tokens={},
+    )
+    assert enc.decode_with_offsets(tokens) == expected
