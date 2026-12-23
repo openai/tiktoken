@@ -110,7 +110,10 @@ def test_encode_surrogate_pairs():
     assert enc.encode("\ud83d") == enc.encode("�")
 
 
-@pytest.mark.parametrize("text", ["\ud83d", "\ud83d\udc4d"])
+@pytest.mark.parametrize(
+    "text",
+    ["\ud83d", "\ud83d\udc4d", "café |\ud83d\ud83d\udc4d\udc4d| 🌱"],
+)
 def test_encode_to_numpy_surrogates(text: str):
     np = pytest.importorskip("numpy")
     enc = tiktoken.get_encoding("cl100k_base")
