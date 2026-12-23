@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import os
 
 
@@ -160,12 +161,15 @@ def load_tiktoken_bpe(tiktoken_bpe_file: str, expected_hash: str | None = None) 
     # NB: do not add caching to this function
     contents = read_file_cached(tiktoken_bpe_file, expected_hash)
     ret = {}
-    for line in contents.splitlines():
-        if not line:
+    # Preserve splitlines() behavior for files containing carriage returns.
+    lines = contents.splitlines() if b"\r" in contents else io.BytesIO(contents)
+    for line in lines:
+        if not line or line == b"\n":
             continue
         try:
             token, rank = line.split()
             ret[base64.b64decode(token)] = int(rank)
         except Exception as e:
+            line = line.removesuffix(b"\n")
             raise ValueError(f"Error parsing line {line!r} in {tiktoken_bpe_file}") from e
     return ret
