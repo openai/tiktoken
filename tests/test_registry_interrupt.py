@@ -1,5 +1,6 @@
 """Registry recovery after an interrupted plugin import."""
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -83,3 +84,33 @@ def test_repeated_interruptions_do_not_publish_partial_constructors(monkeypatch)
             registry.list_encoding_names()
         assert raised.value is failure
         assert registry.ENCODING_CONSTRUCTORS is None
+
+
+def test_retry_after_real_plugin_import_is_interrupted(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "ENCODING_CONSTRUCTORS", None)
+    monkeypatch.setattr(registry.tiktoken_ext, "__path__", [str(tmp_path)])
+    first = "tiktoken_ext.a_retry_test"
+    second = "tiktoken_ext.b_retry_test"
+    (tmp_path / "a_retry_test.py").write_text("ENCODING_CONSTRUCTORS = {'first': dict}\n")
+    (tmp_path / "b_retry_test.py").write_text(
+        "from tiktoken_ext import a_retry_test\n"
+        "if not hasattr(a_retry_test, 'interrupted'):\n"
+        "    a_retry_test.interrupted = True\n"
+        "    raise KeyboardInterrupt\n"
+        "ENCODING_CONSTRUCTORS = {'second': dict}\n"
+    )
+
+    registry._available_plugin_modules.cache_clear()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            registry.list_encoding_names()
+        cached = sys.modules[first]
+        assert second not in sys.modules
+
+        assert registry.list_encoding_names() == ["first", "second"]
+        assert sys.modules[first] is cached
+    finally:
+        registry._available_plugin_modules.cache_clear()
+        for name in (first, second):
+            sys.modules.pop(name, None)
+            vars(registry.tiktoken_ext).pop(name.rsplit(".", 1)[1], None)
