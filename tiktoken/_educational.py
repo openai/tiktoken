@@ -27,7 +27,9 @@ class SimpleBytePairEncoding:
         [388, 372]
         """
         # Use the regex to split the text into (approximately) words
-        words = self._pat.findall(text)
+        # Use finditer/group(0) so the full match is kept even when the
+        # pattern contains capturing groups (findall returns group contents).
+        words = [match.group(0) for match in self._pat.finditer(text)]
         tokens = []
         for word in words:
             # Turn each word into tokens, using the byte pair encoding algorithm
@@ -133,7 +135,8 @@ def bpe_train(
     #     [b' ', b'w', b'o', b'r', b'l', b'd']
     # ]
     words: list[list[bytes]] = [
-        [bytes([b]) for b in word.encode("utf-8")] for word in regex.findall(pat_str, data)
+        [bytes([b]) for b in match.group(0).encode("utf-8")]
+        for match in regex.finditer(pat_str, data)
     ]
 
     # Now, use our data to figure out which merges we should make
