@@ -165,7 +165,14 @@ def load_tiktoken_bpe(tiktoken_bpe_file: str, expected_hash: str | None = None) 
             continue
         try:
             token, rank = line.split()
-            ret[base64.b64decode(token)] = int(rank)
+            token_bytes = base64.b64decode(token)
+            rank_value = int(rank)
         except Exception as e:
             raise ValueError(f"Error parsing line {line!r} in {tiktoken_bpe_file}") from e
+        previous = ret.setdefault(token_bytes, rank_value)
+        if previous != rank_value:
+            raise ValueError(
+                f"Conflicting ranks {previous} and {rank_value} for token {token!r} "
+                f"in {tiktoken_bpe_file}"
+            )
     return ret
