@@ -731,6 +731,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_stale_max_rank_merge_preserves_another_at_heap_threshold() {
+        let ranks = HashMap::from_iter([
+            (b"a".to_vec(), 0),
+            (b"b".to_vec(), 1),
+            (b"c".to_vec(), 2),
+            (b"|".to_vec(), 3),
+            (b"ab".to_vec(), 5),
+            (b"bc".to_vec(), Rank::MAX),
+        ]);
+
+        // In "abc", "ab" wins and invalidates "bc". The isolated "bc" must still merge.
+        for (left, right, left_ids, right_ids) in [
+            ("abc", "bc", &[5, 2][..], &[Rank::MAX][..]),
+            ("bc", "abc", &[Rank::MAX][..], &[5, 2][..]),
+        ] {
+            let padding = 100 - left.len() - right.len();
+            let piece = format!("{left}{}{right}", "|".repeat(padding));
+            let expected = [left_ids, &vec![3; padding], right_ids].concat();
+            assert_eq!(crate::byte_pair_encode(piece.as_bytes(), &ranks), expected);
+        }
+    }
+
     fn setup_ranks() -> HashMap<Vec<u8>, Rank> {
         HashMap::from_iter([(b"ab".to_vec(), 0), (b"cd".to_vec(), 1)])
     }
