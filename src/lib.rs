@@ -747,10 +747,16 @@ mod tests {
             ("abc", "bc", &[5, 2][..], &[Rank::MAX][..]),
             ("bc", "abc", &[Rank::MAX][..], &[5, 2][..]),
         ] {
-            let padding = 100 - left.len() - right.len();
-            let piece = format!("{left}{}{right}", "|".repeat(padding));
-            let expected = [left_ids, &vec![3; padding], right_ids].concat();
-            assert_eq!(crate::byte_pair_encode(piece.as_bytes(), &ranks), expected);
+            for piece_len in [99, 100] {
+                let padding = piece_len - left.len() - right.len();
+                let piece = format!("{left}{}{right}", "|".repeat(padding));
+                let expected = [left_ids, &vec![3; padding], right_ids].concat();
+                assert_eq!(
+                    crate::byte_pair_encode(piece.as_bytes(), &ranks),
+                    expected,
+                    "{piece_len} bytes, {left} first"
+                );
+            }
         }
     }
 
