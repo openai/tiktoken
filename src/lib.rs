@@ -744,4 +744,46 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_invalidated_and_valid_max_rank_merge() {
+        let ranks = HashMap::from_iter([
+            (b"a".to_vec(), 0),
+            (b"b".to_vec(), 1),
+            (b"c".to_vec(), 2),
+            (b"|".to_vec(), 3),
+            (b"ab".to_vec(), 5),
+            (b"bc".to_vec(), Rank::MAX),
+        ]);
+
+        // In "abc", "ab" wins and invalidates the overlapping "bc".
+        // The separate "bc" must still merge in both orderings across the heap threshold.
+        for total_len in [99, 100] {
+            for (left, right, left_ids, right_ids, left_parts, right_parts) in [
+                (
+                    "abc",
+                    "bc",
+                    &[5, 2][..],
+                    &[Rank::MAX][..],
+                    &[&b"ab"[..], &b"c"[..]][..],
+                    &[&b"bc"[..]][..],
+                ),
+                (
+                    "bc",
+                    "abc",
+                    &[Rank::MAX][..],
+                    &[5, 2][..],
+                    &[&b"bc"[..]][..],
+                    &[&b"ab"[..], &b"c"[..]][..],
+                ),
+            ] {
+                let padding = total_len - left.len() - right.len();
+                let piece = format!("{left}{}{right}", "|".repeat(padding));
+                let expected_ids = [left_ids, &vec![3; padding], right_ids].concat();
+                let expected_parts = [left_parts, &vec![&b"|"[..]; padding], right_parts].concat();
+                assert_eq!(byte_pair_encode(piece.as_bytes(), &ranks), expected_ids);
+                assert_eq!(byte_pair_split(piece.as_bytes(), &ranks), expected_parts);
+            }
+        }
+    }
 }
