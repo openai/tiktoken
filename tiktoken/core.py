@@ -41,7 +41,9 @@ class Encoding:
         self.name = name
 
         self._pat_str = pat_str
-        self._mergeable_ranks = mergeable_ranks
+        # Copy so later mutation of the caller's dict cannot desync the
+        # Python-side ranks (and pickle state) from the native encoder.
+        self._mergeable_ranks = dict(mergeable_ranks)
         self._special_tokens = special_tokens
 
         self.max_token_value = max(
