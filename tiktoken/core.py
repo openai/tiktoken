@@ -47,7 +47,7 @@ class Encoding:
         self.max_token_value = max(
             max(mergeable_ranks.values()), max(special_tokens.values(), default=0)
         )
-        if explicit_n_vocab:
+        if explicit_n_vocab is not None:
             assert len(mergeable_ranks) + len(special_tokens) == explicit_n_vocab
             assert self.max_token_value == explicit_n_vocab - 1
 
