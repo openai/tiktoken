@@ -377,12 +377,22 @@ impl CoreBPE {
         text: &str,
         allowed_special: &HashSet<&str>,
     ) -> Result<(Vec<Rank>, usize), EncodeError> {
+        let (tokens, last, _) = self.encode_with_last_pieces(text, allowed_special)?;
+        Ok((tokens, last))
+    }
+
+    fn encode_with_last_pieces(
+        &self,
+        text: &str,
+        allowed_special: &HashSet<&str>,
+    ) -> Result<(Vec<Rank>, usize, usize), EncodeError> {
         let special_regex = self._get_tl_special_regex();
         let regex = self._get_tl_regex();
         let mut ret = vec![];
 
         let mut start = 0;
         let mut last_piece_token_len = 0;
+        let mut previous_piece_token_len = 0;
         loop {
             let mut next_special;
             let mut start_find = start;
@@ -412,6 +422,7 @@ impl CoreBPE {
                     }
                 };
 
+                previous_piece_token_len = last_piece_token_len;
                 let piece = mat.as_str().as_bytes();
                 if let Some(token) = self.encoder.get(piece) {
                     last_piece_token_len = 1;
@@ -438,7 +449,7 @@ impl CoreBPE {
 
         // last_piece_token_len is how many tokens came from the last regex split. This is used
         // for determining unstable tokens, since you can't merge across (stable) regex splits
-        Ok((ret, last_piece_token_len))
+        Ok((ret, last_piece_token_len, previous_piece_token_len))
     }
 
     fn _increase_last_piece_token_len(
@@ -485,12 +496,43 @@ impl CoreBPE {
         text: &str,
         allowed_special: &HashSet<&str>,
     ) -> (Vec<Rank>, HashSet<Vec<Rank>>) {
-        let (tokens, last_piece_token_len) = self.encode(text, allowed_special).unwrap();
+        let (tokens, mut last_piece_token_len, previous_piece_token_len) =
+            self.encode_with_last_pieces(text, allowed_special).unwrap();
         if last_piece_token_len == 0 {
             // If last_piece_token_len is zero, the last token was a special token and we have
             // no unstable bytes
             return (tokens, HashSet::new());
         }
+
+        let mut completions = HashSet::new();
+
+        // The last two regex pieces can join when a contraction is completed:
+        // " I" + "'" becomes " I'm" in o200k, and "'" + "r" becomes "'re" in r50k.
+        // Probe just those pieces so we don't have to re-encode the entire input.
+        let continuation = match text.as_bytes() {
+            [.., b'\''] => Some('s'),
+            [.., b'\'', b'r' | b'R' | b'v' | b'V'] => Some('e'),
+            [.., b'\'', b'l' | b'L'] => Some('l'),
+            _ => None,
+        };
+        if let Some(c) = continuation
+            && previous_piece_token_len > 0
+        {
+            let start = tokens.len() - last_piece_token_len - previous_piece_token_len;
+            let mut probe =
+                String::from_utf8(self.decode_bytes(&tokens[start..]).unwrap()).unwrap();
+            probe.push(c);
+            if let Ok(Some(m)) = self._get_tl_regex().find(&probe)
+                && m.range() == (0..probe.len())
+            {
+                last_piece_token_len += previous_piece_token_len;
+                // The next letter can remove the split without sharing a token
+                // with the prefix, as in " I'l" followed by "L".
+                probe.pop();
+                completions.insert(byte_pair_encode(probe.as_bytes(), &self.encoder));
+            }
+        }
+
         let (mut tokens, last_piece_token_len) =
             self._increase_last_piece_token_len(tokens, last_piece_token_len);
 
@@ -503,7 +545,6 @@ impl CoreBPE {
         // This would reduce the amount of retokenising when determining completions
         // Refer to the logic in an older version of this file
 
-        let mut completions = HashSet::new();
         if unstable_bytes.is_empty() {
             return (tokens, completions);
         }
