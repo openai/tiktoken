@@ -377,26 +377,22 @@ impl CoreBPE {
         text: &str,
         allowed_special: &HashSet<&str>,
     ) -> Result<(Vec<Rank>, usize), EncodeError> {
-        let special_regex = self._get_tl_special_regex();
+        let special_regex = (!allowed_special.is_empty()).then(|| self._get_tl_special_regex());
         let regex = self._get_tl_regex();
         let mut ret = vec![];
 
         let mut start = 0;
         let mut last_piece_token_len = 0;
         loop {
-            let mut next_special;
-            let mut start_find = start;
-            loop {
-                // Find the next allowed special token, if any
-                next_special = special_regex.find_from_pos(text, start_find).unwrap();
-                match next_special {
-                    Some(m) => {
-                        if allowed_special.contains(&text[m.start()..m.end()]) {
-                            break;
-                        }
-                        start_find = m.start() + 1;
+            let mut next_special = None;
+            if let Some(special_regex) = special_regex {
+                let mut start_find = start;
+                while let Some(m) = special_regex.find_from_pos(text, start_find).unwrap() {
+                    if allowed_special.contains(m.as_str()) {
+                        next_special = Some(m);
+                        break;
                     }
-                    None => break,
+                    start_find = m.start() + 1;
                 }
             }
             let end = next_special.map_or(text.len(), |m| m.start());
@@ -698,5 +694,21 @@ mod tests {
         let ranks = setup_ranks();
         let res = byte_pair_split(b"abab", &ranks);
         assert_eq!(res, vec![b"ab", b"ab"]);
+    }
+
+    #[test]
+    fn test_literal_and_allowed_special_last_piece() {
+        let bpe = super::CoreBPE::new_internal(
+            (0..=u8::MAX).map(|b| (vec![b], Rank::from(b))).collect(),
+            HashMap::from_iter([("<x>".to_string(), 256)]),
+            r"\S+|\s+",
+        )
+        .unwrap();
+        let text = "hi <x>";
+        let literal = bpe.encode(text, &Default::default()).unwrap();
+        assert_eq!(literal, (bpe.encode_ordinary(text), 3));
+
+        let allowed = bpe.encode(text, &["<x>"].into()).unwrap();
+        assert_eq!(allowed, (vec![104, 105, 32, 256], 0));
     }
 }
