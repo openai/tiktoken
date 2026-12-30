@@ -66,6 +66,26 @@ def test_simple_regex():
     assert enc.encode("today\n  \n") == [31213, 14211]
 
 
+@pytest.mark.parametrize(
+    "encoding, prefix, continuation",
+    [
+        ("o200k_base", "Hey I'", "m"),
+        ("o200k_base", "We'r", "e"),
+        ("o200k_base", "You'l", "l"),
+        ("o200k_base", " I'l", "L"),
+        ("o200k_base", "didn'", "t"),
+        ("r50k_base", "We'v", "e"),
+    ],
+)
+def test_unstable_contractions(encoding, prefix, continuation):
+    enc = tiktoken.get_encoding(encoding)
+    stable, completions = enc.encode_with_unstable(prefix)
+    extended = enc.encode(prefix + continuation)
+    assert extended[: len(stable)] == stable
+    tail = extended[len(stable) :]
+    assert any(tail[: len(seq)] == seq for seq in completions)
+
+
 def test_basic_encode():
     enc = tiktoken.get_encoding("r50k_base")
     assert enc.encode("hello world") == [31373, 995]
