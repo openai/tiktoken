@@ -159,13 +159,25 @@ def dump_tiktoken_bpe(bpe_ranks: dict[bytes, int], tiktoken_bpe_file: str) -> No
 def load_tiktoken_bpe(tiktoken_bpe_file: str, expected_hash: str | None = None) -> dict[bytes, int]:
     # NB: do not add caching to this function
     contents = read_file_cached(tiktoken_bpe_file, expected_hash)
-    ret = {}
+    ret: dict[bytes, int] = {}
+    seen_ranks: set[int] = set()
     for line in contents.splitlines():
         if not line:
             continue
         try:
-            token, rank = line.split()
-            ret[base64.b64decode(token)] = int(rank)
+            token, rank_str = line.split()
+            decoded_token = base64.b64decode(token)
+            rank = int(rank_str)
         except Exception as e:
             raise ValueError(f"Error parsing line {line!r} in {tiktoken_bpe_file}") from e
+        if rank < 0:
+            raise ValueError(
+                f"Negative rank {rank} for token {decoded_token!r} in {tiktoken_bpe_file}"
+            )
+        if decoded_token in ret:
+            raise ValueError(f"Duplicate token {decoded_token!r} in {tiktoken_bpe_file}")
+        if rank in seen_ranks:
+            raise ValueError(f"Duplicate rank {rank} in {tiktoken_bpe_file}")
+        ret[decoded_token] = rank
+        seen_ranks.add(rank)
     return ret
