@@ -142,7 +142,14 @@ def o200k_harmony():
         "<|reserved_200010|>": 200010,
         "<|reserved_200011|>": 200011,
         "<|call|>": 200012,
-    } | {f"<|reserved_{i}|>": i for i in range(200013, 201088)}
+    }
+    # Only fill the slots that are still free: some ids in the range are already
+    # named above or inherited from o200k_base (e.g. <|endofprompt|> at 200018),
+    # and two names for one id would make encode/decode ambiguous.
+    assigned = set(special_tokens.values())
+    special_tokens |= {
+        f"<|reserved_{i}|>": i for i in range(200013, 201088) if i not in assigned
+    }
     return {
         "name": name,
         "pat_str": pat_str,
