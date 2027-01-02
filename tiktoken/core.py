@@ -172,6 +172,9 @@ class Encoding:
         ```
         """
         encoder = functools.partial(self.encode_ordinary)
+        if num_threads <= 1 or len(text) <= 1:
+            # Starting a thread pool costs more than the work it distributes here.
+            return [encoder(t) for t in text]
         with ThreadPoolExecutor(num_threads) as e:
             return list(e.map(encoder, text))
 
@@ -202,6 +205,9 @@ class Encoding:
         encoder = functools.partial(
             self.encode, allowed_special=allowed_special, disallowed_special=disallowed_special
         )
+        if num_threads <= 1 or len(text) <= 1:
+            # Starting a thread pool costs more than the work it distributes here.
+            return [encoder(t) for t in text]
         with ThreadPoolExecutor(num_threads) as e:
             return list(e.map(encoder, text))
 
