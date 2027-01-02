@@ -47,9 +47,21 @@ class Encoding:
         self.max_token_value = max(
             max(mergeable_ranks.values()), max(special_tokens.values(), default=0)
         )
-        if explicit_n_vocab:
-            assert len(mergeable_ranks) + len(special_tokens) == explicit_n_vocab
-            assert self.max_token_value == explicit_n_vocab - 1
+        if explicit_n_vocab is not None:
+            # `explicit_n_vocab=0` is falsy, so a truthiness test skipped the check entirely.
+            # These are real errors, not debugging aids, so they raise instead of asserting:
+            # `python -O` strips asserts and would silently accept a malformed vocabulary.
+            if len(mergeable_ranks) + len(special_tokens) != explicit_n_vocab:
+                raise ValueError(
+                    f"explicit_n_vocab is {explicit_n_vocab}, but there are "
+                    f"{len(mergeable_ranks)} mergeable tokens and "
+                    f"{len(special_tokens)} special tokens"
+                )
+            if self.max_token_value != explicit_n_vocab - 1:
+                raise ValueError(
+                    f"explicit_n_vocab is {explicit_n_vocab}, but the largest token id is "
+                    f"{self.max_token_value}"
+                )
 
         # Contains on set is significantly faster than on dict_values
         self._special_token_values = set(self._special_tokens.values())
