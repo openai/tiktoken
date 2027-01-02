@@ -640,6 +640,24 @@ impl CoreBPE {
             decoder.len()
         );
 
+        // A special token that reuses an id from the mergeable vocabulary leaves the two
+        // decoders disagreeing: the text encodes to an id that decodes to unrelated bytes, with
+        // no error anywhere. Reject such encoders instead of silently round-tripping the wrong
+        // text. Real encodings number their special tokens above the mergeable ranks.
+        let mergeable_ranks: HashSet<Rank> = encoder.values().copied().collect();
+        if let Some((special_token, rank)) = special_tokens_encoder
+            .iter()
+            .find(|(_, rank)| mergeable_ranks.contains(rank))
+        {
+            return Err(format!(
+                "Special token {:?} uses id {}, which is already used by a mergeable rank. \
+                 Special token ids must not overlap with the vocabulary: encoding the special \
+                 token would produce an id that decodes to unrelated bytes.",
+                special_token, rank
+            )
+            .into());
+        }
+
         let special_tokens_decoder: HashMap<Rank, Vec<u8>> = special_tokens_encoder
             .iter()
             .map(|(k, v)| (*v, k.as_bytes().to_vec()))
@@ -680,10 +698,31 @@ mod tests {
     use fancy_regex::Regex;
     use rustc_hash::FxHashMap as HashMap;
 
-    use crate::{Rank, byte_pair_split};
+    use crate::{CoreBPE, Rank, byte_pair_split};
 
     fn setup_ranks() -> HashMap<Vec<u8>, Rank> {
         HashMap::from_iter([(b"ab".to_vec(), 0), (b"cd".to_vec(), 1)])
+    }
+
+    #[test]
+    fn test_rejects_special_token_that_reuses_a_mergeable_rank() {
+        let encoder = HashMap::from_iter([(b"a".to_vec(), 0 as Rank)]);
+        let special = HashMap::from_iter([("<x>".to_string(), 0 as Rank)]);
+        let err = match CoreBPE::new_internal(encoder, special, "a") {
+            Ok(_) => panic!("expected construction to fail for a colliding special token id"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("already used by a mergeable rank"),
+            "unexpected error message: {err}"
+        );
+    }
+
+    #[test]
+    fn test_accepts_special_token_above_the_vocabulary() {
+        let encoder = HashMap::from_iter([(b"a".to_vec(), 0 as Rank)]);
+        let special = HashMap::from_iter([("<x>".to_string(), 1 as Rank)]);
+        assert!(CoreBPE::new_internal(encoder, special, "a").is_ok());
     }
 
     #[test]
